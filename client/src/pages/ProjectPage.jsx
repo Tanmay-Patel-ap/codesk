@@ -1,17 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import Editor from '@monaco-editor/react';
 import { LANGS, langOf } from '../../../shared/langs.js';
 import { applyOp, validPath } from '../../../shared/ops.js';
 import { api } from '../api.js';
 import { useAuth } from '../context/AuthContext.jsx';
+import { useProject } from '../useProject.js';
 import { buildTree, sortNodes } from '../utils/fileTree.js';
 import FileTree from '../components/FileTree.jsx';
 import EditorTabs from '../components/EditorTabs.jsx';
 import HtmlPreview from '../components/HtmlPreview.jsx';
 import ContextMenu from '../components/ContextMenu.jsx';
+import ShareModal from '../components/ShareModal.jsx';
+import CommentsPanel from '../components/CommentsPanel.jsx';
+import HistoryPanel from '../components/HistoryPanel.jsx';
 
 const LOCAL_KEY = 'codesk_workspace_v03';
+const GUEST_NAME_KEY = 'codesk_guest_name';
 
 function loadLocalFiles() {
   try {
@@ -34,32 +39,54 @@ const parentDirOf = (path) => {
 };
 
 export default function ProjectPage({ mode = 'cloud' }) {
-  const { id } = useParams();
-  const { user } = useAuth();
+  const { id, shareId } = useParams();
+  const { user, loading: authLoading } = useAuth();
   const isCloud = mode === 'cloud';
 
-  const [title, setTitle] = useState(isCloud ? 'Loading...' : 'Local Scratchpad');
-  const [files, setFiles] = useState(() => (isCloud ? [] : loadLocalFiles()));
+  const [guestName, setGuestName] = useState(() => sessionStorage.getItem(GUEST_NAME_KEY) || '');
+  const [guestInput, setGuestInput] = useState('');
+
+  const needsGuestName = isCloud && Boolean(shareId) && !authLoading && !user && !guestName;
+  const canJoinCloud = isCloud && !authLoading && !needsGuestName;
+
+  const cloud = useProject({
+    projectId: id,
+    shareId,
+    guestName,
+    enabled: canJoinCloud,
+  });
+
+  const [localFiles, setLocalFiles] = useState(() => (isCloud ? [] : loadLocalFiles()));
+  const [viewerTestMode, setViewerTestMode] = useState(false);
+  const [viewerTestFiles, setViewerTestFiles] = useState([]);
+
+  const [titleDraft, setTitleDraft] = useState('');
   const [openTabs, setOpenTabs] = useState(() =>
     isCloud ? [] : [loadLocalFiles()[0]?.path].filter(Boolean)
   );
   const [activePath, setActivePath] = useState(() =>
     isCloud ? null : (loadLocalFiles()[0]?.path ?? null)
   );
-  const [loadingProject, setLoadingProject] = useState(isCloud);
-  const [loadError, setLoadError] = useState('');
-  const [saveState, setSaveState] = useState('');
 
   const [selectedDir, setSelectedDir] = useState('');
   const [dragPath, setDragPath] = useState(null);
   const [dropTargetPath, setDropTargetPath] = useState(null);
   const [previewPath, setPreviewPath] = useState(null);
+  const [rightTab, setRightTab] = useState('run'); // 'run' | 'comments' | 'history'
   const [contextMenu, setContextMenu] = useState(null);
+  const [showShare, setShowShare] = useState(false);
   const [stdin, setStdin] = useState('');
   const [output, setOutput] = useState({ stdout: '', stderr: '', status: '', time: null });
   const [running, setRunning] = useState(false);
   const [serverStatus, setServerStatus] = useState('checking...');
-  const skipFirstAutosave = useRef(true);
+
+  const isViewer = isCloud && cloud.role === 'view';
+  const isUsingViewerSandbox = isViewer && viewerTestMode;
+  const isReadOnly = isViewer && !viewerTestMode;
+  const canManageAccess = isCloud && (cloud.role === 'owner' || cloud.role === 'admin');
+  const isOwner = isCloud && cloud.role === 'owner';
+
+  const files = isUsingViewerSandbox ? viewerTestFiles : isCloud ? cloud.files : localFiles;
 
   useEffect(() => {
     api('/status')
@@ -67,72 +94,43 @@ export default function ProjectPage({ mode = 'cloud' }) {
       .catch(() => setServerStatus('offline'));
   }, []);
 
-  // Load cloud project from MongoDB when visiting /project/:id
-  useEffect(() => {
-    if (!isCloud) return;
-    let cancelled = false;
-    skipFirstAutosave.current = true;
-    setLoadingProject(true);
-    setLoadError('');
-
-    api(`/projects/${id}`)
-      .then((project) => {
-        if (cancelled) return;
-        const loaded = project.files || [];
-        const firstReal = loaded.find((f) => !f.path.endsWith('/.keep'))?.path ?? null;
-        setTitle(project.title || 'Untitled');
-        setFiles(loaded);
-        setOpenTabs(firstReal ? [firstReal] : []);
-        setActivePath(firstReal);
-        setSaveState('Saved');
-      })
-      .catch((err) => {
-        if (!cancelled) setLoadError(err.message);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingProject(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [id, isCloud]);
-
-  // Persist local scratchpad or debounced autosave (~1200ms) for cloud projects
   useEffect(() => {
     if (!isCloud) {
-      localStorage.setItem(LOCAL_KEY, JSON.stringify(files));
-      return;
+      localStorage.setItem(LOCAL_KEY, JSON.stringify(localFiles));
     }
-    if (loadingProject || loadError) return;
-    if (skipFirstAutosave.current) {
-      skipFirstAutosave.current = false;
-      return;
-    }
+  }, [localFiles, isCloud]);
 
-    setSaveState('Unsaved');
-    const timer = setTimeout(async () => {
-      setSaveState('Saving...');
-      try {
-        await api(`/projects/${id}`, { method: 'PUT', body: { title, files } });
-        setSaveState('Saved');
-      } catch (err) {
-        setSaveState(`Save error: ${err.message}`);
+  useEffect(() => {
+    if (isCloud && cloud.title) {
+      setTitleDraft(cloud.title);
+    }
+  }, [isCloud, cloud.title]);
+
+  useEffect(() => {
+    if (!isViewer && viewerTestMode) {
+      setViewerTestMode(false);
+    }
+  }, [isViewer, viewerTestMode]);
+
+  // Open the first real file once the room finishes syncing
+  useEffect(() => {
+    if (!isCloud || cloud.status !== 'ready') return;
+    setActivePath((prev) => {
+      if (prev && cloud.files.some((f) => f.path === prev)) return prev;
+      const firstReal = cloud.files.find((f) => !f.path.endsWith('/.keep'))?.path ?? null;
+      if (firstReal) {
+        setOpenTabs((tabsPrev) => (tabsPrev.includes(firstReal) ? tabsPrev : [firstReal]));
       }
-    }, 1200);
-    return () => clearTimeout(timer);
-  }, [files, title, id, isCloud, loadingProject, loadError]);
+      return firstReal;
+    });
+  }, [isCloud, cloud.status, cloud.files]);
 
-  const handleManualSave = async () => {
-    if (!isCloud) return;
-    setSaveState('Saving...');
-    try {
-      await api(`/projects/${id}`, { method: 'PUT', body: { title, files } });
-      setSaveState('Saved');
-    } catch (err) {
-      setSaveState(`Save error: ${err.message}`);
+  // Tell server which file this user is focused on for per-file presence indicators
+  useEffect(() => {
+    if (isCloud && cloud.status === 'ready') {
+      cloud.focusFile(activePath);
     }
-  };
+  }, [isCloud, cloud.status, activePath]);
 
   const tabs = openTabs.filter((p) => files.some((f) => f.path === p));
   const activeFile = files.find((f) => f.path === activePath) ?? null;
@@ -143,7 +141,37 @@ export default function ProjectPage({ mode = 'cloud' }) {
       ? selectedDir
       : '';
 
-  const dispatchOp = (op) => setFiles((prev) => applyOp(prev, op));
+  // Map active collaborators per file path for Explorer badges
+  const editorsByFile = {};
+  if (isCloud) {
+    for (const u of cloud.users) {
+      if (!u.activeFile) continue;
+      editorsByFile[u.activeFile] ??= [];
+      editorsByFile[u.activeFile].push(`${u.name} (${u.role})`);
+    }
+  }
+
+  const toggleViewerTestMode = () => {
+    if (!isViewer) return;
+    if (!viewerTestMode) {
+      setViewerTestFiles(cloud.files.map((f) => ({ ...f })));
+      setViewerTestMode(true);
+    } else {
+      setViewerTestMode(false);
+      setViewerTestFiles([]);
+    }
+  };
+
+  const dispatchOp = (op) => {
+    if (isReadOnly) return;
+    if (isUsingViewerSandbox) {
+      setViewerTestFiles((prev) => applyOp(prev, op));
+    } else if (isCloud) {
+      cloud.send(op);
+    } else {
+      setLocalFiles((prev) => applyOp(prev, op));
+    }
+  };
 
   const openFile = (path) => {
     setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
@@ -172,6 +200,7 @@ export default function ProjectPage({ mode = 'cloud' }) {
   };
 
   const handleNewFile = (baseDir = currentSelectedDir) => {
+    if (isReadOnly) return;
     const label = baseDir ? `New file inside "${baseDir}/"` : 'New file path (e.g. src/app.py)';
     const path = askJoinedPath(label, baseDir);
     if (!path) return;
@@ -184,6 +213,7 @@ export default function ProjectPage({ mode = 'cloud' }) {
   };
 
   const handleNewFolder = (baseDir = currentSelectedDir) => {
+    if (isReadOnly) return;
     const label = baseDir ? `New folder inside "${baseDir}/"` : 'New folder path (e.g. src/utils)';
     const folder = askJoinedPath(label, baseDir);
     if (!folder) return;
@@ -196,7 +226,7 @@ export default function ProjectPage({ mode = 'cloud' }) {
   };
 
   const moveOrRenamePath = (from, to) => {
-    if (!to || to === from || !validPath(to)) return;
+    if (isReadOnly || !to || to === from || !validPath(to)) return;
     if (to === from || to.startsWith(`${from}/`)) return;
     if (files.some((f) => f.path === to || f.path.startsWith(`${to}/`))) {
       alert(`"${to}" already exists.`);
@@ -216,7 +246,7 @@ export default function ProjectPage({ mode = 'cloud' }) {
   };
 
   const handleDelete = (path) => {
-    if (!confirm(`Delete "${path}"?`)) return;
+    if (isReadOnly || !confirm(`Delete "${path}"?`)) return;
     const isUnder = (p) => p === path || p.startsWith(path + '/');
     dispatchOp({ type: 'delete', path });
     const remaining = tabs.filter((t) => !isUnder(t));
@@ -233,12 +263,14 @@ export default function ProjectPage({ mode = 'cloud' }) {
   };
 
   const handleDragStartNode = (e, node) => {
+    if (isReadOnly) return;
     setDragPath(node.path);
     e.dataTransfer.setData('text/plain', node.path);
     e.dataTransfer.effectAllowed = 'move';
   };
 
   const handleDropOnTarget = (e, targetDir) => {
+    if (isReadOnly) return;
     const source = dragPath || e.dataTransfer.getData('text/plain');
     setDragPath(null);
     setDropTargetPath(null);
@@ -247,10 +279,25 @@ export default function ProjectPage({ mode = 'cloud' }) {
     moveOrRenamePath(source, targetDir ? `${targetDir}/${name}` : name);
   };
 
+  const handleTitleSave = async () => {
+    const next = titleDraft.trim();
+    if (!canManageAccess || !id || !next || next === cloud.title) {
+      setTitleDraft(cloud.title);
+      return;
+    }
+    try {
+      await api(`/projects/${id}`, { method: 'PATCH', body: { title: next } });
+      cloud.setTitle(next);
+    } catch {
+      setTitleDraft(cloud.title);
+    }
+  };
+
   const handleRun = async () => {
     if (!activeFile) return;
     const ext = activeFile.path.split('.').pop()?.toLowerCase();
     setPreviewPath(null);
+    setRightTab('run');
     setRunning(true);
     setOutput({ stdout: '', stderr: '', status: 'Running...', time: null });
     try {
@@ -272,17 +319,22 @@ export default function ProjectPage({ mode = 'cloud' }) {
   };
 
   const openTreeMenu = (e, node) => {
+    if (isReadOnly) {
+      e.preventDefault();
+      return;
+    }
     setContextMenu({ x: e.clientX, y: e.clientY, node });
   };
 
   const openRootMenu = (e) => {
     e.preventDefault();
+    if (isReadOnly) return;
     setSelectedDir('');
     setContextMenu({ x: e.clientX, y: e.clientY, node: null });
   };
 
   const getMenuItems = () => {
-    if (!contextMenu) return [];
+    if (!contextMenu || isReadOnly) return [];
     const { node } = contextMenu;
     if (!node) {
       return [
@@ -307,26 +359,72 @@ export default function ProjectPage({ mode = 'cloud' }) {
     ];
   };
 
-  if (loadingProject) {
+  if (isCloud && authLoading) {
     return (
       <div className="flex h-screen items-center justify-center bg-zinc-950 text-sm text-zinc-400">
-        Loading project...
+        Loading session...
       </div>
     );
   }
 
-  if (loadError) {
+  if (needsGuestName) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-zinc-950 px-4 text-zinc-100">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const clean = guestInput.trim().slice(0, 40);
+            if (!clean) return;
+            sessionStorage.setItem(GUEST_NAME_KEY, clean);
+            setGuestName(clean);
+          }}
+          className="w-full max-w-sm rounded-xl border border-zinc-800 bg-zinc-900 p-6 shadow-xl"
+        >
+          <h1 className="text-base font-semibold text-white">Join Shared Project</h1>
+          <p className="mt-1 mb-4 text-xs text-zinc-400">
+            Enter your display name so collaborators can see who is online.
+          </p>
+          <input
+            type="text"
+            required
+            maxLength={40}
+            value={guestInput}
+            onChange={(e) => setGuestInput(e.target.value)}
+            placeholder="Your name (e.g. Alex)"
+            className="mb-3 w-full rounded border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            className="w-full rounded bg-emerald-600 py-2 text-sm font-medium text-white hover:bg-emerald-500"
+          >
+            Join Project
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  if (isCloud && cloud.status !== 'ready' && cloud.status !== 'reconnecting') {
+    const isError = cloud.status !== 'connecting' && cloud.status !== 'idle';
     return (
       <div className="flex h-screen flex-col items-center justify-center gap-3 bg-zinc-950 text-zinc-200">
-        <p className="text-sm text-rose-400">{loadError}</p>
-        <Link to="/dashboard" className="rounded bg-zinc-800 px-3 py-1.5 text-xs hover:bg-zinc-700">
-          ← Back to Dashboard
-        </Link>
+        <p className={`text-sm ${isError ? 'text-rose-400' : 'text-zinc-400'}`}>
+          {cloud.status === 'connecting' ? 'Connecting to project room...' : cloud.status}
+        </p>
+        {isError && (
+          <Link
+            to={user ? '/dashboard' : '/login'}
+            className="rounded bg-zinc-800 px-3 py-1.5 text-xs hover:bg-zinc-700"
+          >
+            ← Back to {user ? 'Dashboard' : 'Login'}
+          </Link>
+        )}
       </div>
     );
   }
 
   const treeNodes = sortNodes(buildTree(files).children);
+  const openCommentsCount = cloud.comments.filter((c) => c.status === 'open').length;
 
   return (
     <div className="flex h-screen flex-col bg-zinc-950 text-zinc-100">
@@ -339,16 +437,21 @@ export default function ProjectPage({ mode = 'cloud' }) {
             ← {user ? 'Dashboard' : 'Sign In'}
           </Link>
           <span className="text-zinc-700">|</span>
-          {isCloud ? (
+
+          {canManageAccess && id ? (
             <input
               aria-label="Project title"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              value={titleDraft}
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onBlur={handleTitleSave}
+              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
               maxLength={100}
-              className="w-44 rounded border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-white hover:border-zinc-700 focus:border-zinc-600 focus:bg-zinc-950 focus:outline-none"
+              className="w-40 rounded border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-white hover:border-zinc-700 focus:border-zinc-600 focus:bg-zinc-950 focus:outline-none"
             />
           ) : (
-            <span className="text-sm font-semibold tracking-tight text-white">Local Scratchpad</span>
+            <span className="text-sm font-semibold tracking-tight text-white">
+              {isCloud ? cloud.title || 'Shared Project' : 'Local Scratchpad'}
+            </span>
           )}
 
           {activeLang && (
@@ -371,12 +474,28 @@ export default function ProjectPage({ mode = 'cloud' }) {
           {activeFile?.path.endsWith('.html') && (
             <button
               type="button"
-              onClick={() =>
-                setPreviewPath((prev) => (prev === activeFile.path ? null : activeFile.path))
-              }
+              onClick={() => {
+                setRightTab('run');
+                setPreviewPath((prev) => (prev === activeFile.path ? null : activeFile.path));
+              }}
               className="rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-500"
             >
               {activePreview === activeFile.path ? 'Hide Preview' : 'Preview HTML'}
+            </button>
+          )}
+
+          {isViewer && (
+            <button
+              type="button"
+              onClick={toggleViewerTestMode}
+              title="Edit locally to test a fix without modifying the shared project"
+              className={`rounded px-2.5 py-1 text-xs font-medium ${
+                viewerTestMode
+                  ? 'bg-amber-600 text-white hover:bg-amber-500'
+                  : 'border border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
+              }`}
+            >
+              {viewerTestMode ? 'Exit Local Test' : 'Test Locally'}
             </button>
           )}
         </div>
@@ -384,16 +503,25 @@ export default function ProjectPage({ mode = 'cloud' }) {
         <div className="flex items-center gap-3 text-xs">
           {isCloud && (
             <>
-              <span className={saveState.startsWith('Save error') ? 'text-rose-400' : 'text-zinc-400'}>
-                {saveState}
+              <span className="rounded bg-zinc-800 px-2 py-0.5 text-zinc-300">
+                {cloud.role}
               </span>
-              <button
-                type="button"
-                onClick={handleManualSave}
-                className="rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-zinc-200 hover:bg-zinc-700"
+              <span
+                title={cloud.users.map((u) => `${u.name} [${u.role}]`).join(', ')}
+                className="max-w-52 truncate text-emerald-400"
               >
-                Save
-              </button>
+                ● {cloud.users.length} online
+                {cloud.users.length ? `: ${cloud.users.map((u) => u.name).join(', ')}` : ''}
+              </span>
+              {canManageAccess && id && (
+                <button
+                  type="button"
+                  onClick={() => setShowShare(true)}
+                  className="rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-zinc-200 hover:bg-zinc-700"
+                >
+                  Share
+                </button>
+              )}
             </>
           )}
           <span className="text-zinc-400">
@@ -405,6 +533,36 @@ export default function ProjectPage({ mode = 'cloud' }) {
         </div>
       </header>
 
+      {isUsingViewerSandbox && (
+        <div className="flex items-center justify-between border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-300">
+          <span>
+            Local Test Mode: your edits run here for testing only and are not saved to the project.
+          </span>
+          <button
+            type="button"
+            onClick={() => setViewerTestFiles(cloud.files.map((f) => ({ ...f })))}
+            className="rounded border border-amber-500/40 px-2 py-0.5 hover:bg-amber-500/20"
+          >
+            Reset to Saved
+          </button>
+        </div>
+      )}
+
+      {isCloud && cloud.status === 'reconnecting' && (
+        <div className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-300">
+          Connection lost — reconnecting to room...
+        </div>
+      )}
+
+      {isCloud && cloud.notice && (
+        <div className="flex items-center justify-between border-b border-rose-500/30 bg-rose-500/10 px-4 py-1.5 text-xs text-rose-300">
+          <span>{cloud.notice}</span>
+          <button type="button" onClick={cloud.clearNotice} className="px-1.5 hover:text-white">
+            ✕
+          </button>
+        </div>
+      )}
+
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         <aside className="flex w-full shrink-0 flex-col border-b border-zinc-800 bg-zinc-900 md:w-56 md:border-r md:border-b-0">
           <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
@@ -414,30 +572,33 @@ export default function ProjectPage({ mode = 'cloud' }) {
             >
               {currentSelectedDir ? `📁 ${currentSelectedDir.split('/').pop()}` : 'Explorer'}
             </span>
-            <div className="flex gap-1">
-              <button
-                type="button"
-                onClick={() => handleNewFile()}
-                title={currentSelectedDir ? `New file in ${currentSelectedDir}/` : 'New file at root'}
-                className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-200 hover:bg-zinc-700"
-              >
-                + File
-              </button>
-              <button
-                type="button"
-                onClick={() => handleNewFolder()}
-                title={currentSelectedDir ? `New folder in ${currentSelectedDir}/` : 'New folder at root'}
-                className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-200 hover:bg-zinc-700"
-              >
-                + Dir
-              </button>
-            </div>
+            {!isReadOnly && (
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  onClick={() => handleNewFile()}
+                  title={currentSelectedDir ? `New file in ${currentSelectedDir}/` : 'New file at root'}
+                  className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-200 hover:bg-zinc-700"
+                >
+                  + File
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleNewFolder()}
+                  title={currentSelectedDir ? `New folder in ${currentSelectedDir}/` : 'New folder at root'}
+                  className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-200 hover:bg-zinc-700"
+                >
+                  + Dir
+                </button>
+              </div>
+            )}
           </div>
 
           <div
             onClick={() => setSelectedDir('')}
             onContextMenu={openRootMenu}
             onDragOver={(e) => {
+              if (isReadOnly) return;
               e.preventDefault();
               setDropTargetPath('__root__');
             }}
@@ -459,18 +620,19 @@ export default function ProjectPage({ mode = 'cloud' }) {
                   selectedDir={currentSelectedDir}
                   menuTargetPath={contextMenu?.node?.path ?? null}
                   dropTargetPath={dropTargetPath}
+                  editorsByFile={editorsByFile}
                   onOpen={openFile}
                   onSelectFolder={(dir) => setSelectedDir(dir)}
                   onContextMenu={openTreeMenu}
                   onDragStartNode={handleDragStartNode}
-                  onDragOverFolder={(dir) => setDropTargetPath(dir)}
+                  onDragOverFolder={(dir) => !isReadOnly && setDropTargetPath(dir)}
                   onDragLeaveFolder={(dir) => setDropTargetPath((p) => (p === dir ? null : p))}
                   onDropOnFolder={handleDropOnTarget}
                 />
               ))
             ) : (
               <p className="px-2 py-1 text-xs text-zinc-500">
-                No files yet. Click + File or + Dir (or right-click).
+                {isReadOnly ? 'Empty project.' : 'No files yet. Click + File or + Dir (or right-click).'}
               </p>
             )}
           </div>
@@ -491,13 +653,16 @@ export default function ProjectPage({ mode = 'cloud' }) {
                 value={activeFile.content}
                 theme="vs-dark"
                 options={{
+                  readOnly: isReadOnly,
                   minimap: { enabled: false },
                   fontSize: 14,
                   automaticLayout: true,
                 }}
-                onChange={(value) =>
-                  dispatchOp({ type: 'write', path: activeFile.path, content: value ?? '' })
-                }
+                onChange={(value) => {
+                  const next = value ?? '';
+                  if (next === activeFile.content) return; // guard against echoing remote updates
+                  dispatchOp({ type: 'write', path: activeFile.path, content: next });
+                }}
               />
             ) : (
               <div className="flex h-full items-center justify-center text-sm text-zinc-500">
@@ -507,8 +672,68 @@ export default function ProjectPage({ mode = 'cloud' }) {
           </div>
         </main>
 
-        <aside className="flex h-64 w-full shrink-0 flex-col border-t border-zinc-800 bg-zinc-900 md:h-auto md:w-88 md:border-t-0 md:border-l">
-          {activePreview ? (
+        <aside className="flex h-72 w-full shrink-0 flex-col border-t border-zinc-800 bg-zinc-900 md:h-auto md:w-88 md:border-t-0 md:border-l">
+          {isCloud && (
+            <div className="flex border-b border-zinc-800 text-xs">
+              <button
+                type="button"
+                onClick={() => setRightTab('run')}
+                className={`flex-1 py-2 font-medium ${
+                  rightTab === 'run'
+                    ? 'border-b-2 border-emerald-500 text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {activePreview ? 'Preview' : 'Run / Output'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightTab('comments')}
+                className={`flex-1 py-2 font-medium ${
+                  rightTab === 'comments'
+                    ? 'border-b-2 border-emerald-500 text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                Comments{openCommentsCount ? ` (${openCommentsCount})` : ''}
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightTab('history')}
+                className={`flex-1 py-2 font-medium ${
+                  rightTab === 'history'
+                    ? 'border-b-2 border-emerald-500 text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                History
+              </button>
+            </div>
+          )}
+
+          {isCloud && rightTab === 'comments' ? (
+            <CommentsPanel
+              comments={cloud.comments}
+              activePath={activePath}
+              role={cloud.role}
+              currentUserId={user?.id}
+              onAdd={cloud.addComment}
+              onSetStatus={cloud.setCommentStatus}
+              onDelete={cloud.deleteComment}
+              onJumpToFile={(p) => {
+                if (files.some((f) => f.path === p)) openFile(p);
+              }}
+            />
+          ) : isCloud && rightTab === 'history' ? (
+            <HistoryPanel
+              revisions={cloud.revisions}
+              role={cloud.role}
+              onRestore={cloud.restoreRevision}
+              onJumpToFile={(p) => {
+                if (files.some((f) => f.path === p)) openFile(p);
+              }}
+            />
+          ) : activePreview ? (
             <HtmlPreview
               files={files}
               htmlPath={activePreview}
@@ -565,6 +790,19 @@ export default function ProjectPage({ mode = 'cloud' }) {
         items={getMenuItems()}
         onClose={() => setContextMenu(null)}
       />
+
+      {showShare && canManageAccess && id && (
+        <ShareModal
+          projectId={id}
+          shareId={cloud.shareId}
+          linkAccess={cloud.linkAccess}
+          role={cloud.role}
+          collaborators={cloud.collaborators}
+          onLinkUpdated={(next) => cloud.setLinkAccess(next)}
+          onCollaboratorsUpdated={(next) => cloud.setCollaborators(next)}
+          onClose={() => setShowShare(false)}
+        />
+      )}
     </div>
   );
 }

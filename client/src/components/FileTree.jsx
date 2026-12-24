@@ -6,6 +6,7 @@ export default function FileTree({
   selectedDir,
   menuTargetPath,
   dropTargetPath,
+  editorsByFile = {},
   onOpen,
   onSelectFolder,
   onContextMenu,
@@ -20,6 +21,7 @@ export default function FileTree({
 
   if (node.isFile) {
     const isActive = activePath === node.path;
+    const activeNames = editorsByFile[node.path] || [];
     return (
       <div
         draggable
@@ -36,7 +38,7 @@ export default function FileTree({
           e.stopPropagation();
           onDragStartNode(e, node);
         }}
-        className={`flex cursor-pointer items-center gap-1.5 rounded px-2 py-1 text-xs select-none ${
+        className={`flex cursor-pointer items-center justify-between gap-1.5 rounded px-2 py-1 text-xs select-none ${
           isActive
             ? 'bg-zinc-800 font-medium text-white'
             : isMenuTarget
@@ -45,6 +47,14 @@ export default function FileTree({
         }`}
       >
         <span className="truncate">{node.name}</span>
+        {activeNames.length > 0 && (
+          <span
+            title={`Active: ${activeNames.join(', ')}`}
+            className="shrink-0 rounded bg-emerald-500/15 px-1 text-[10px] text-emerald-300"
+          >
+            ● {activeNames.length}
+          </span>
+        )}
       </div>
     );
   }
@@ -105,6 +115,7 @@ export default function FileTree({
             selectedDir={selectedDir}
             menuTargetPath={menuTargetPath}
             dropTargetPath={dropTargetPath}
+            editorsByFile={editorsByFile}
             onOpen={onOpen}
             onSelectFolder={onSelectFolder}
             onContextMenu={onContextMenu}

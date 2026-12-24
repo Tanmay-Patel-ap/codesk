@@ -57,6 +57,7 @@ export default function App() {
               </RequireAuth>
             }
           />
+          <Route path="/s/:shareId" element={<ProjectPage mode="cloud" />} />
           <Route path="/scratch" element={<ProjectPage mode="local" />} />
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>

@@ -4,7 +4,8 @@ import { api } from '../api.js';
 import { useAuth } from '../context/AuthContext.jsx';
 
 export default function Dashboard() {
-  const [projects, setProjects] = useState([]);
+  const [owned, setOwned] = useState([]);
+  const [shared, setShared] = useState([]);
   const [title, setTitle] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -15,7 +16,14 @@ export default function Dashboard() {
     setLoading(true);
     setError('');
     try {
-      setProjects(await api('/projects'));
+      const data = await api('/projects');
+      if (Array.isArray(data)) {
+        setOwned(data);
+        setShared([]);
+      } else {
+        setOwned(data.owned || []);
+        setShared(data.shared || []);
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -49,7 +57,7 @@ export default function Dashboard() {
         method: 'PATCH',
         body: { title: nextTitle },
       });
-      setProjects((prev) => prev.map((p) => (p._id === project._id ? updated : p)));
+      setOwned((prev) => prev.map((p) => (p._id === project._id ? updated : p)));
     } catch (err) {
       setError(err.message);
     }
@@ -59,7 +67,7 @@ export default function Dashboard() {
     if (!confirm(`Delete project "${project.title}"?`)) return;
     try {
       await api(`/projects/${project._id}`, { method: 'DELETE' });
-      setProjects((prev) => prev.filter((p) => p._id !== project._id));
+      setOwned((prev) => prev.filter((p) => p._id !== project._id));
     } catch (err) {
       setError(err.message);
     }
@@ -115,47 +123,92 @@ export default function Dashboard() {
 
         {loading ? (
           <p className="text-sm text-zinc-500">Loading projects...</p>
-        ) : projects.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-zinc-800 p-8 text-center text-sm text-zinc-500">
-            No saved projects yet. Create one above!
-          </div>
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2">
-            {projects.map((p) => (
-              <div
-                key={p._id}
-                className="flex flex-col justify-between rounded-lg border border-zinc-800 bg-zinc-900 p-4"
-              >
-                <div>
-                  <h2 className="truncate font-medium text-white">{p.title}</h2>
-                  <p className="mt-1 text-xs text-zinc-500">
-                    Updated {new Date(p.updatedAt).toLocaleString()}
-                  </p>
+          <div className="space-y-8">
+            <section>
+              <h2 className="mb-3 text-xs font-semibold tracking-wider text-zinc-400 uppercase">
+                My Projects
+              </h2>
+              {owned.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-zinc-800 p-8 text-center text-sm text-zinc-500">
+                  No saved projects yet. Create one above!
                 </div>
-                <div className="mt-4 flex items-center gap-2 text-xs">
-                  <Link
-                    to={`/project/${p._id}`}
-                    className="rounded bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-500"
-                  >
-                    Open
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={() => handleRename(p)}
-                    className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-300 hover:bg-zinc-800"
-                  >
-                    Rename
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(p)}
-                    className="ml-auto rounded px-2.5 py-1 text-rose-400 hover:bg-rose-500/15"
-                  >
-                    Delete
-                  </button>
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {owned.map((p) => (
+                    <div
+                      key={p._id}
+                      className="flex flex-col justify-between rounded-lg border border-zinc-800 bg-zinc-900 p-4"
+                    >
+                      <div>
+                        <h3 className="truncate font-medium text-white">{p.title}</h3>
+                        <p className="mt-1 text-xs text-zinc-500">
+                          Updated {new Date(p.updatedAt).toLocaleString()}
+                        </p>
+                      </div>
+                      <div className="mt-4 flex items-center gap-2 text-xs">
+                        <Link
+                          to={`/project/${p._id}`}
+                          className="rounded bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-500"
+                        >
+                          Open
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => handleRename(p)}
+                          className="rounded border border-zinc-700 px-2.5 py-1 text-zinc-300 hover:bg-zinc-800"
+                        >
+                          Rename
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(p)}
+                          className="ml-auto rounded px-2.5 py-1 text-rose-400 hover:bg-rose-500/15"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              </div>
-            ))}
+              )}
+            </section>
+
+            {shared.length > 0 && (
+              <section>
+                <h2 className="mb-3 text-xs font-semibold tracking-wider text-zinc-400 uppercase">
+                  Shared With Me (Async Access)
+                </h2>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {shared.map((p) => (
+                    <div
+                      key={p._id}
+                      className="flex flex-col justify-between rounded-lg border border-zinc-800 bg-zinc-900 p-4"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="truncate font-medium text-white">{p.title}</h3>
+                          <span className="rounded bg-zinc-800 px-2 py-0.5 text-[11px] text-emerald-300">
+                            {p.myRole}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-zinc-500">
+                          Owner: {p.ownerName} · Updated {new Date(p.updatedAt).toLocaleString()}
+                        </p>
+                      </div>
+                      <div className="mt-4 flex items-center gap-2 text-xs">
+                        <Link
+                          to={`/project/${p._id}`}
+                          className="rounded bg-blue-600 px-3 py-1 font-medium text-white hover:bg-blue-500"
+                        >
+                          Open
+                        </Link>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
         )}
       </main>

@@ -1,20 +1,21 @@
 # Codesk
 
-A lightweight, collaborative online code editor built with React, Monaco Editor, Express, and MongoDB.
+A lightweight, collaborative online code editor built with React, Monaco Editor, Express, Socket.IO, and MongoDB.
 
-## Current Stage (`v0.4`)
+## Current Stage (`v0.5`)
 
-- User accounts and cloud project saving with MongoDB (`/login`, `/dashboard`, `/project/:id` with autosave) plus an offline `/scratch` mode.
-- VS Code-style file Explorer with folders, tabs, right-click menu, and drag-and-drop.
-- Run **C++, Python, Java, JavaScript, and C** with `stdin` input and live output.
-- Live sandboxed HTML/CSS/JS preview for `.html` files.
+- User accounts, MongoDB saving, and async **"Shared With Me"** access (`/login`, `/dashboard`, `/project/:id`, `/s/:shareId`, plus offline `/scratch`).
+- Real-time per-file collaboration, active-file presence, and 4-tier access (`owner`, `admin`, `edit`, `view`) via email invites or share links.
+- Per-file change history with role-based restore, plus issue comments showing name + role (`Approve`, `Apply`, `Decline`, `Remove`).
+- VS Code-style Explorer (folders, tabs, right-click menu, drag-and-drop) and local test mode for viewers.
+- Run **C++, Python, Java, JavaScript, and C** with `stdin`, plus live sandboxed HTML/CSS/JS preview.
 
 ---
 
 ## Tech Stack
 
-- **Frontend:** React 19, Vite, Tailwind CSS, `@monaco-editor/react`, `react-router-dom`
-- **Backend:** Node.js (ES Modules), Express 5, Mongoose (MongoDB Atlas), `bcryptjs`, `jsonwebtoken`, `cors`, `express-rate-limit`, `dotenv`, `nodemon`
+- **Frontend:** React 19, Vite, Tailwind CSS, `@monaco-editor/react`, `react-router-dom`, `socket.io-client`
+- **Backend:** Node.js (ES Modules), Express 5, Socket.IO, Mongoose (MongoDB Atlas), `bcryptjs`, `jsonwebtoken`, `cors`, `express-rate-limit`, `dotenv`, `nodemon`
 
 ---
 

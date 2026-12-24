@@ -9,10 +9,15 @@ export default defineConfig({
     fs: {
       allow: ['..'],
     },
-    // Forward /api requests to the Express backend during local dev
+    // Forward /api and Socket.IO WebSocket connections to Express during local dev
     proxy: {
       '/api': {
         target: 'http://localhost:3001',
+        changeOrigin: true,
+      },
+      '/socket.io': {
+        target: 'http://localhost:3001',
+        ws: true,
         changeOrigin: true,
       },
     },
