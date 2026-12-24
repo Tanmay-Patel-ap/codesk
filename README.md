@@ -2,19 +2,19 @@
 
 A lightweight, collaborative online code editor built with React, Monaco Editor, Express, and Socket.IO.
 
-## Current Stage (`v0.1`)
+## Current Stage (`v0.2`)
 
-- Monorepo initialized with separate `client/` and `server/` workspaces (ES Modules).
-- Express 5 backend exposing a `GET /api/status` health-check endpoint on port `3001`.
-- React + Vite + Tailwind frontend with an `/api` dev proxy to the backend.
-- Dark-mode Monaco Editor (`vs-dark`, C++ starter code) with live API connection status indicator.
+- Monorepo with `shared/`, `client/`, and `server/` workspaces (ES Modules).
+- Express 5 backend exposing `GET /api/status` and rate-limited `POST /api/run` (`20` req/min, `10s` timeout) via the `CodeRunner` service (Codapi + Wandbox fallback, plus optional Judge0).
+- Language selector supporting **C++, Python, Java, JavaScript, C, HTML, and CSS** with per-language editor state.
+- `stdin` + Output panel for runnable languages and a sandboxed (`sandbox="allow-scripts"`) live preview for **HTML + CSS**.
 
 ---
 
 ## Tech Stack
 
 - **Frontend:** React 19, Vite, Tailwind CSS, `@monaco-editor/react`
-- **Backend:** Node.js (ES Modules), Express 5, `dotenv`, `nodemon`
+- **Backend:** Node.js (ES Modules), Express 5, `express-rate-limit`, `dotenv`, `nodemon`
 
 ---
 

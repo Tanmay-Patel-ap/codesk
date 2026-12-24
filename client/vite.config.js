@@ -5,6 +5,10 @@ import tailwindcss from '@tailwindcss/vite';
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
+    // Allow importing shared/ helpers from the monorepo root
+    fs: {
+      allow: ['..'],
+    },
     // Forward /api requests to the Express backend during local dev
     proxy: {
       '/api': {
