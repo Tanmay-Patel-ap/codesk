@@ -2,12 +2,13 @@
 
 A lightweight, collaborative online code editor built with React, Monaco Editor, Express, and Socket.IO.
 
-## Current Stage (`v0.2`)
+## Current Stage (`v0.3`)
 
 - Monorepo with `shared/`, `client/`, and `server/` workspaces (ES Modules).
-- Express 5 backend exposing `GET /api/status` and rate-limited `POST /api/run` (`20` req/min, `10s` timeout) via the `CodeRunner` service (Codapi + Wandbox fallback, plus optional Judge0).
-- Language selector supporting **C++, Python, Java, JavaScript, C, HTML, and CSS** with per-language editor state.
-- `stdin` + Output panel for runnable languages and a sandboxed (`sandbox="allow-scripts"`) live preview for **HTML + CSS**.
+- Directory/file Explorer with folder highlighting, VS Code-style right-click context menu, drag-and-drop moving, create/rename/delete (`shared/ops.js`), and open file tabs (`EditorTabs`).
+- Automatic language detection (`shared/langs.js`) and local workspace persistence via `localStorage`.
+- Express 5 backend exposing `GET /api/status` and rate-limited `POST /api/run` (`20` req/min, `10s` timeout) via `CodeRunner` (Codapi + Wandbox fallback, plus optional Judge0) for **C++, Python, Java, JavaScript, and C**.
+- Sandboxed (`sandbox="allow-scripts"`) HTML preview inlining linked project `.css` and `.js` files.
 
 ---
 

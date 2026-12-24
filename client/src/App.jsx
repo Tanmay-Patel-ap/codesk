@@ -1,104 +1,188 @@
 import { useEffect, useState } from 'react';
 import Editor from '@monaco-editor/react';
-import { LANGS } from '../../shared/langs.js';
+import { LANGS, langOf } from '../../shared/langs.js';
+import { applyOp, validPath } from '../../shared/ops.js';
 import { api } from './api.js';
+import { buildTree, sortNodes } from './utils/fileTree.js';
+import FileTree from './components/FileTree.jsx';
+import EditorTabs from './components/EditorTabs.jsx';
+import HtmlPreview from './components/HtmlPreview.jsx';
+import ContextMenu from './components/ContextMenu.jsx';
 
-const STARTERS = {
-  cpp: `#include <iostream>
+const STORAGE_KEY = 'codesk_workspace_v03';
 
-int main() {
-    std::cout << "Hello, Codesk!" << std::endl;
-    return 0;
-}
-`,
-  py: `import sys
-
-name = sys.stdin.read().strip() or "Codesk"
-print(f"Hello, {name}!")
-`,
-  java: `class Main {
-    public static void main(String[] args) {
-        System.out.println("Hello, Codesk!");
-    }
-}
-`,
-  js: `console.log("Hello, Codesk!");
-`,
-  c: `#include <stdio.h>
-
-int main() {
-    printf("Hello, Codesk!\\n");
-    return 0;
-}
-`,
-  html: `<main class="card">
-  <h1>Hello, Codesk!</h1>
-  <p>Edit HTML and switch to CSS in the dropdown to style this live.</p>
-</main>
-`,
-  css: `body {
-  margin: 0;
-  min-height: 100vh;
-  display: grid;
-  place-items: center;
-  background: #09090b;
-  color: #f4f4f5;
-  font-family: system-ui, sans-serif;
+function loadInitialFiles() {
+  try {
+    localStorage.removeItem('codesk_files_v03');
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+    if (Array.isArray(saved)) return saved;
+  } catch {}
+  return [];
 }
 
-.card {
-  padding: 1.5rem 2rem;
-  border: 1px solid #27272a;
-  border-radius: 0.75rem;
-  background: #18181b;
-}
-
-h1 {
-  margin: 0 0 0.5rem;
-  color: #34d399;
-}
-`,
+const isRunnable = (path) => {
+  if (!path) return false;
+  const ext = path.split('.').pop()?.toLowerCase();
+  const cfg = LANGS[ext];
+  return Boolean(cfg?.codapi || cfg?.wandbox || cfg?.judge0);
 };
 
-const SELECTABLE_LANGS = Object.entries(LANGS).filter(
-  ([ext, cfg]) => cfg.judge0 || ext === 'html' || ext === 'css'
-);
+const parentDirOf = (path) => {
+  const idx = path.lastIndexOf('/');
+  return idx === -1 ? '' : path.slice(0, idx);
+};
 
 export default function App() {
-  const [lang, setLang] = useState('cpp');
-  const [codeByLang, setCodeByLang] = useState(STARTERS);
+  const [files, setFiles] = useState(loadInitialFiles);
+  const [openTabs, setOpenTabs] = useState(() => [loadInitialFiles()[0]?.path].filter(Boolean));
+  const [activePath, setActivePath] = useState(() => loadInitialFiles()[0]?.path ?? null);
+  const [selectedDir, setSelectedDir] = useState('');
+  const [dragPath, setDragPath] = useState(null);
+  const [dropTargetPath, setDropTargetPath] = useState(null);
+  const [previewPath, setPreviewPath] = useState(null);
+  const [contextMenu, setContextMenu] = useState(null);
   const [stdin, setStdin] = useState('');
   const [output, setOutput] = useState({ stdout: '', stderr: '', status: '', time: null });
   const [running, setRunning] = useState(false);
   const [serverStatus, setServerStatus] = useState('checking...');
-  const [srcDoc, setSrcDoc] = useState('');
 
-  const isWebPreview = lang === 'html' || lang === 'css';
-
-  // Verify the Vite /api proxy reaches the Express server on mount
   useEffect(() => {
     api('/status')
       .then((data) => setServerStatus(data.status === 'ok' ? 'connected' : 'error'))
       .catch(() => setServerStatus('offline'));
   }, []);
 
-  // Debounce HTML + CSS preview updates (~250ms) so typing feels smooth
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setSrcDoc(
-        `<!doctype html><html><head><meta charset="UTF-8" /><style>${codeByLang.css ?? ''}</style></head><body>${codeByLang.html ?? ''}</body></html>`
-      );
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [codeByLang.html, codeByLang.css]);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(files));
+  }, [files]);
+
+  // Keep open tabs synced with existing files (closes tabs of deleted files)
+  const tabs = openTabs.filter((p) => files.some((f) => f.path === p));
+  const activeFile = files.find((f) => f.path === activePath) ?? null;
+  const activeLang = activeFile ? langOf(activeFile.path) : null;
+  const activePreview = previewPath && files.some((f) => f.path === previewPath) ? previewPath : null;
+  const currentSelectedDir =
+    selectedDir && files.some((f) => f.path === selectedDir || f.path.startsWith(`${selectedDir}/`))
+      ? selectedDir
+      : '';
+
+  const dispatchOp = (op) => setFiles((prev) => applyOp(prev, op));
+
+  const openFile = (path) => {
+    setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
+    setActivePath(path);
+    setSelectedDir(parentDirOf(path));
+  };
+
+  const closeTab = (path) => {
+    const remaining = tabs.filter((t) => t !== path);
+    setOpenTabs(remaining);
+    if (activePath === path) {
+      setActivePath(remaining[remaining.length - 1] ?? null);
+    }
+  };
+
+  const askJoinedPath = (promptText, baseDir = '', initial = '') => {
+    const raw = prompt(promptText, initial)?.trim();
+    if (!raw) return null;
+    const clean = raw.replace(/^\/+/, '');
+    const full = baseDir ? `${baseDir}/${clean}` : clean;
+    if (!validPath(full)) {
+      alert('Invalid path. Avoid leading "/", "..", "\\", or empty segments.');
+      return null;
+    }
+    return full;
+  };
+
+  const handleNewFile = (baseDir = currentSelectedDir) => {
+    const label = baseDir ? `New file inside "${baseDir}/"` : 'New file path (e.g. src/app.py)';
+    const path = askJoinedPath(label, baseDir);
+    if (!path) return;
+    if (files.some((f) => f.path === path)) {
+      alert('A file with that path already exists.');
+      return;
+    }
+    dispatchOp({ type: 'write', path, content: '' });
+    openFile(path);
+  };
+
+  const handleNewFolder = (baseDir = currentSelectedDir) => {
+    const label = baseDir ? `New folder inside "${baseDir}/"` : 'New folder path (e.g. src/utils)';
+    const folder = askJoinedPath(label, baseDir);
+    if (!folder) return;
+    if (files.some((f) => f.path === folder || f.path.startsWith(`${folder}/`))) {
+      alert('A folder or file with that path already exists.');
+      return;
+    }
+    dispatchOp({ type: 'write', path: `${folder}/.keep`, content: '' });
+    setSelectedDir(folder);
+  };
+
+  const moveOrRenamePath = (from, to) => {
+    if (!to || to === from) return;
+    if (!validPath(to)) return;
+    if (to === from || to.startsWith(`${from}/`)) return;
+    if (files.some((f) => f.path === to || f.path.startsWith(`${to}/`))) {
+      alert(`"${to}" already exists.`);
+      return;
+    }
+    const remap = (p) => (p === from || p.startsWith(from + '/') ? to + p.slice(from.length) : p);
+    dispatchOp({ type: 'rename', from, to });
+    setOpenTabs((prev) => prev.map(remap));
+    if (activePath) setActivePath(remap(activePath));
+    if (previewPath) setPreviewPath(remap(previewPath));
+    if (selectedDir) setSelectedDir(remap(selectedDir));
+  };
+
+  const handleRename = (from) => {
+    const to = askJoinedPath('Rename / move to path', '', from);
+    moveOrRenamePath(from, to);
+  };
+
+  const handleDelete = (path) => {
+    if (!confirm(`Delete "${path}"?`)) return;
+    const isUnder = (p) => p === path || p.startsWith(path + '/');
+    dispatchOp({ type: 'delete', path });
+    const remaining = tabs.filter((t) => !isUnder(t));
+    setOpenTabs(remaining);
+    if (activePath && isUnder(activePath)) {
+      setActivePath(remaining[remaining.length - 1] ?? null);
+    }
+    if (previewPath && isUnder(previewPath)) {
+      setPreviewPath(null);
+    }
+    if (selectedDir && isUnder(selectedDir)) {
+      setSelectedDir('');
+    }
+  };
+
+  const handleDragStartNode = (e, node) => {
+    setDragPath(node.path);
+    e.dataTransfer.setData('text/plain', node.path);
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
+  const handleDropOnTarget = (e, targetDir) => {
+    const source = dragPath || e.dataTransfer.getData('text/plain');
+    setDragPath(null);
+    setDropTargetPath(null);
+    if (!source) return;
+    if (parentDirOf(source) === targetDir) return;
+    const name = source.split('/').pop();
+    const dest = targetDir ? `${targetDir}/${name}` : name;
+    moveOrRenamePath(source, dest);
+  };
 
   const handleRun = async () => {
+    if (!activeFile) return;
+    const ext = activeFile.path.split('.').pop()?.toLowerCase();
+    setPreviewPath(null);
     setRunning(true);
     setOutput({ stdout: '', stderr: '', status: 'Running...', time: null });
     try {
       const res = await api('/run', {
         method: 'POST',
-        body: { ext: lang, code: codeByLang[lang] ?? '', stdin },
+        body: { ext, code: activeFile.content, stdin },
       });
       setOutput({
         stdout: res.stdout || '',
@@ -113,27 +197,62 @@ export default function App() {
     }
   };
 
+  const openTreeMenu = (e, node) => {
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      node,
+    });
+  };
+
+  const openRootMenu = (e) => {
+    e.preventDefault();
+    setSelectedDir('');
+    setContextMenu({ x: e.clientX, y: e.clientY, node: null });
+  };
+
+  const getMenuItems = () => {
+    if (!contextMenu) return [];
+    const { node } = contextMenu;
+    if (!node) {
+      return [
+        { label: 'New File...', onClick: () => handleNewFile('') },
+        { label: 'New Folder...', onClick: () => handleNewFolder('') },
+      ];
+    }
+    if (node.isFile) {
+      return [
+        { label: 'Open', onClick: () => openFile(node.path) },
+        { divider: true },
+        { label: 'Rename', onClick: () => handleRename(node.path) },
+        { label: 'Delete', danger: true, onClick: () => handleDelete(node.path) },
+      ];
+    }
+    return [
+      { label: 'New File...', onClick: () => handleNewFile(node.path) },
+      { label: 'New Folder...', onClick: () => handleNewFolder(node.path) },
+      { divider: true },
+      { label: 'Rename', onClick: () => handleRename(node.path) },
+      { label: 'Delete', danger: true, onClick: () => handleDelete(node.path) },
+    ];
+  };
+
+  const treeNodes = sortNodes(buildTree(files).children);
+
   return (
     <div className="flex h-screen flex-col bg-zinc-950 text-zinc-100">
       <header className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900 px-4 py-2">
         <div className="flex items-center gap-3">
           <span className="text-sm font-semibold tracking-tight text-white">Codesk</span>
-          <span className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-zinc-400">v0.2</span>
+          <span className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-zinc-400">v0.3</span>
 
-          <select
-            aria-label="Language"
-            value={lang}
-            onChange={(e) => setLang(e.target.value)}
-            className="rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs text-zinc-100 focus:border-blue-500 focus:outline-none"
-          >
-            {SELECTABLE_LANGS.map(([ext, cfg]) => (
-              <option key={ext} value={ext}>
-                {cfg.name}
-              </option>
-            ))}
-          </select>
+          {activeLang && (
+            <span className="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-xs text-zinc-300">
+              {activeLang.name}
+            </span>
+          )}
 
-          {!isWebPreview && (
+          {activeFile && isRunnable(activeFile.path) && (
             <button
               type="button"
               onClick={handleRun}
@@ -141,6 +260,18 @@ export default function App() {
               className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {running ? 'Running...' : 'Run'}
+            </button>
+          )}
+
+          {activeFile?.path.endsWith('.html') && (
+            <button
+              type="button"
+              onClick={() =>
+                setPreviewPath((prev) => (prev === activeFile.path ? null : activeFile.path))
+              }
+              className="rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-500"
+            >
+              {activePreview === activeFile.path ? 'Hide Preview' : 'Preview HTML'}
             </button>
           )}
         </div>
@@ -153,39 +284,117 @@ export default function App() {
         </span>
       </header>
 
-      <div className="flex flex-1 flex-col overflow-hidden md:flex-row">
-        <main className="min-h-0 flex-1 overflow-hidden">
-          <Editor
-            height="100%"
-            language={LANGS[lang].monaco}
-            value={codeByLang[lang] ?? ''}
-            theme="vs-dark"
-            options={{
-              minimap: { enabled: false },
-              fontSize: 14,
-              automaticLayout: true,
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        <aside className="flex w-full shrink-0 flex-col border-b border-zinc-800 bg-zinc-900 md:w-56 md:border-r md:border-b-0">
+          <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
+            <span
+              title={currentSelectedDir ? `Target: ${currentSelectedDir}/` : 'Target: root'}
+              className="truncate text-xs font-semibold tracking-wider text-zinc-400 uppercase"
+            >
+              {currentSelectedDir ? `📁 ${currentSelectedDir.split('/').pop()}` : 'Explorer'}
+            </span>
+            <div className="flex gap-1">
+              <button
+                type="button"
+                onClick={() => handleNewFile()}
+                title={currentSelectedDir ? `New file in ${currentSelectedDir}/` : 'New file at root'}
+                className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-200 hover:bg-zinc-700"
+              >
+                + File
+              </button>
+              <button
+                type="button"
+                onClick={() => handleNewFolder()}
+                title={currentSelectedDir ? `New folder in ${currentSelectedDir}/` : 'New folder at root'}
+                className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-200 hover:bg-zinc-700"
+              >
+                + Dir
+              </button>
+            </div>
+          </div>
+
+          <div
+            onClick={() => setSelectedDir('')}
+            onContextMenu={openRootMenu}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDropTargetPath('__root__');
             }}
-            onChange={(value) =>
-              setCodeByLang((prev) => ({ ...prev, [lang]: value ?? '' }))
-            }
+            onDragLeave={() => setDropTargetPath((p) => (p === '__root__' ? null : p))}
+            onDrop={(e) => {
+              e.preventDefault();
+              handleDropOnTarget(e, '');
+            }}
+            className={`min-h-0 flex-1 overflow-y-auto p-2 ${
+              dropTargetPath === '__root__' ? 'ring-1 ring-emerald-500/60 ring-inset' : ''
+            }`}
+          >
+            {treeNodes.length ? (
+              treeNodes.map((node) => (
+                <FileTree
+                  key={node.path}
+                  node={node}
+                  activePath={activePath}
+                  selectedDir={currentSelectedDir}
+                  menuTargetPath={contextMenu?.node?.path ?? null}
+                  dropTargetPath={dropTargetPath}
+                  onOpen={openFile}
+                  onSelectFolder={(dir) => setSelectedDir(dir)}
+                  onContextMenu={openTreeMenu}
+                  onDragStartNode={handleDragStartNode}
+                  onDragOverFolder={(dir) => setDropTargetPath(dir)}
+                  onDragLeaveFolder={(dir) =>
+                    setDropTargetPath((p) => (p === dir ? null : p))
+                  }
+                  onDropOnFolder={handleDropOnTarget}
+                />
+              ))
+            ) : (
+              <p className="px-2 py-1 text-xs text-zinc-500">
+                No files yet. Click + File or + Dir (or right-click).
+              </p>
+            )}
+          </div>
+        </aside>
+
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <EditorTabs
+            tabs={tabs}
+            activePath={activePath}
+            onSelect={setActivePath}
+            onClose={closeTab}
           />
+          <div className="min-h-0 flex-1">
+            {activeFile ? (
+              <Editor
+                path={activeFile.path}
+                language={activeLang.monaco}
+                value={activeFile.content}
+                theme="vs-dark"
+                options={{
+                  minimap: { enabled: false },
+                  fontSize: 14,
+                  automaticLayout: true,
+                }}
+                onChange={(value) =>
+                  dispatchOp({ type: 'write', path: activeFile.path, content: value ?? '' })
+                }
+              />
+            ) : (
+              <div className="flex h-full items-center justify-center text-sm text-zinc-500">
+                Select a file from Explorer or create a new one.
+              </div>
+            )}
+          </div>
         </main>
 
-        <aside className="flex h-64 w-full flex-col border-t border-zinc-800 bg-zinc-900 md:h-auto md:w-96 md:border-t-0 md:border-l">
-          {isWebPreview ? (
-            <div className="flex min-h-0 flex-1 flex-col p-3">
-              <div className="mb-1.5 flex items-center justify-between text-xs">
-                <span className="font-medium text-zinc-400">Live Preview (HTML + CSS)</span>
-                <span className="text-zinc-500">Sandboxed</span>
-              </div>
-              {/* Never add allow-same-origin alongside allow-scripts */}
-              <iframe
-                title="HTML and CSS Preview"
-                sandbox="allow-scripts"
-                srcDoc={srcDoc}
-                className="min-h-0 flex-1 rounded border border-zinc-800 bg-white"
-              />
-            </div>
+        <aside className="flex h-64 w-full shrink-0 flex-col border-t border-zinc-800 bg-zinc-900 md:h-auto md:w-88 md:border-t-0 md:border-l">
+          {activePreview ? (
+            <HtmlPreview
+              files={files}
+              htmlPath={activePreview}
+              onClose={() => setPreviewPath(null)}
+            />
           ) : (
             <>
               <div className="flex flex-col border-b border-zinc-800 p-3">
@@ -221,7 +430,9 @@ export default function App() {
                     </span>
                   )}
                   {!output.stdout && !output.stderr && (
-                    <span className="text-zinc-600">Click Run to execute your code.</span>
+                    <span className="text-zinc-600">
+                      Click Run on a code file, or Preview HTML on an .html file.
+                    </span>
                   )}
                 </pre>
               </div>
@@ -229,6 +440,12 @@ export default function App() {
           )}
         </aside>
       </div>
+
+      <ContextMenu
+        menu={contextMenu}
+        items={getMenuItems()}
+        onClose={() => setContextMenu(null)}
+      />
     </div>
   );
 }
