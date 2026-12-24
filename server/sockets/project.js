@@ -77,6 +77,7 @@ export default function registerProjectSockets(io) {
 
         socket.join(id);
         ack({
+          projectId: id,
           files,
           role,
           title: project.title,

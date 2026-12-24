@@ -9,6 +9,7 @@ import { SERVER_URL } from './api.js';
  */
 export function useProject({ projectId, shareId, guestName, enabled = true }) {
   const [files, setFiles] = useState([]);
+  const [projectIdState, setProjectIdState] = useState(projectId || '');
   const [role, setRole] = useState(null);
   const [title, setTitle] = useState('');
   const [projectShareId, setProjectShareId] = useState(shareId || '');
@@ -39,6 +40,7 @@ export function useProject({ projectId, shareId, guestName, enabled = true }) {
           setStatus(res.error);
           return;
         }
+        setProjectIdState(res.projectId || projectId || '');
         setFiles(res.files || []);
         setRole(res.role);
         setTitle(res.title || 'Untitled');
@@ -52,6 +54,8 @@ export function useProject({ projectId, shareId, guestName, enabled = true }) {
     });
 
     s.on('disconnect', () => {
+      Object.values(timersRef.current).forEach(clearTimeout);
+      timersRef.current = {};
       setStatus((prev) => (prev === 'ready' ? 'reconnecting' : prev));
     });
 
@@ -86,6 +90,14 @@ export function useProject({ projectId, shareId, guestName, enabled = true }) {
     setFiles((prev) => applyOp(prev, op)); // update local UI immediately
 
     if (op.type !== 'write') {
+      // Cancel any pending debounced write on affected paths so it cannot resurrect renamed/deleted files
+      const target = op.type === 'rename' ? op.from : op.path;
+      for (const pendingPath of Object.keys(timersRef.current)) {
+        if (pendingPath === target || pendingPath.startsWith(`${target}/`)) {
+          clearTimeout(timersRef.current[pendingPath]);
+          delete timersRef.current[pendingPath];
+        }
+      }
       socketRef.current.emit('op', op);
       return;
     }
@@ -102,6 +114,7 @@ export function useProject({ projectId, shareId, guestName, enabled = true }) {
   };
 
   return {
+    projectId: projectIdState,
     files,
     role,
     title,

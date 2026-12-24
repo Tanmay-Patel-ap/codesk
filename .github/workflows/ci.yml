@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install server dependencies
+        run: npm --prefix server ci
+
+      - name: Run Vitest + Supertest suite
+        run: npm --prefix server test
+
+      - name: Install client dependencies
+        run: npm --prefix client ci
+
+      - name: Build client production bundle
+        run: npm --prefix client run build

@@ -17,13 +17,8 @@ export default function Dashboard() {
     setError('');
     try {
       const data = await api('/projects');
-      if (Array.isArray(data)) {
-        setOwned(data);
-        setShared([]);
-      } else {
-        setOwned(data.owned || []);
-        setShared(data.shared || []);
-      }
+      setOwned(data.owned || []);
+      setShared(data.shared || []);
     } catch (err) {
       setError(err.message);
     } finally {
